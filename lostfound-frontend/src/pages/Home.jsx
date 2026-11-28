@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { Search, MapPin, Clock, X, Package, Sparkles } from "lucide-react";
+import { Search, MapPin, Clock, X, Package, Sparkles, ImagePlus } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
-import { API_BASE, authFetch } from "../api";
+import { API_BASE, authFetch, imageSrc } from "../api";
 import { typeStyle, statusStyle, formatDate } from "../ui";
 
 const emptyForm = {
@@ -16,6 +16,8 @@ const emptyForm = {
 };
 
 const TABS = ["ALL", "LOST", "FOUND"];
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
 const inputClass =
   "w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm outline-none transition focus:border-indigo-500 focus:ring-4 focus:ring-indigo-100";
@@ -23,11 +25,14 @@ const inputClass =
 export default function Home() {
   const [items, setItems] = useState([]);
   const [form, setForm] = useState(emptyForm);
+  const [imageFile, setImageFile] = useState(null);
+  const [preview, setPreview] = useState(null);
   const [filter, setFilter] = useState("ALL");
   const [search, setSearch] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [loading, setLoading] = useState(true);
   const [formError, setFormError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
   const [claimItem, setClaimItem] = useState(null);
   const [claimMsg, setClaimMsg] = useState("");
@@ -66,16 +71,62 @@ export default function Home() {
 
   const handleChange = (e) => setForm({ ...form, [e.target.name]: e.target.value });
 
+  const handleFile = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    if (!IMAGE_TYPES.includes(file.type)) {
+      setFormError("Please choose a JPG, PNG or WEBP image.");
+      return;
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      setFormError("Image is too large. Maximum size is 5 MB.");
+      return;
+    }
+    setFormError("");
+    setImageFile(file);
+    setPreview(URL.createObjectURL(file));
+  };
+
+  const removeImage = () => {
+    setImageFile(null);
+    setPreview(null);
+  };
+
+  const closeForm = () => {
+    setShowForm(false);
+    setFormError("");
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setFormError("");
     if (!user) return navigate("/login");
+    setSubmitting(true);
 
     try {
+      let imageUrl = null;
+
+      if (imageFile) {
+        const fd = new FormData();
+        fd.append("file", imageFile);
+        const up = await authFetch("/uploads", user, { method: "POST", body: fd });
+        if (up.status === 401) {
+          logout();
+          navigate("/login");
+          return;
+        }
+        if (!up.ok) {
+          setFormError("Could not upload the photo. Use a JPG, PNG or WEBP under 5 MB.");
+          return;
+        }
+        imageUrl = (await up.json()).url;
+      }
+
       const res = await authFetch("/items", user, {
         method: "POST",
         body: JSON.stringify({
           ...form,
+          imageUrl,
           eventTime: new Date().toISOString().slice(0, 19),
         }),
       });
@@ -89,12 +140,16 @@ export default function Home() {
         setFormError("Could not submit the report. Try again.");
         return;
       }
+
       setForm(emptyForm);
+      removeImage();
       setShowForm(false);
       loadItems();
       showToast("Report submitted.");
     } catch {
       setFormError("Cannot reach the server. Is the backend running?");
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -229,15 +284,24 @@ export default function Home() {
               key={item.id}
               className="group overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm transition hover:-translate-y-1 hover:shadow-lg"
             >
-              <div className="relative grid h-40 place-items-center bg-gradient-to-br from-slate-100 to-slate-200">
-                <Package className="text-slate-400" size={44} />
+              <div className="relative grid h-44 place-items-center overflow-hidden bg-gradient-to-br from-slate-100 to-slate-200">
+                {item.imageUrl ? (
+                  <img
+                    src={imageSrc(item.imageUrl)}
+                    alt={item.title}
+                    loading="lazy"
+                    className="absolute inset-0 h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                  />
+                ) : (
+                  <Package className="text-slate-400" size={44} />
+                )}
                 <span
-                  className={`absolute left-3 top-3 rounded-full px-3 py-1 text-xs font-semibold ${typeStyle[item.type] || ""}`}
+                  className={`absolute left-3 top-3 rounded-full px-3 py-1 text-xs font-semibold shadow-sm ${typeStyle[item.type] || ""}`}
                 >
                   {item.type}
                 </span>
                 <span
-                  className={`absolute right-3 top-3 rounded-full px-3 py-1 text-xs font-semibold ${statusStyle[item.status] || "bg-slate-100 text-slate-600"}`}
+                  className={`absolute right-3 top-3 rounded-full px-3 py-1 text-xs font-semibold shadow-sm ${statusStyle[item.status] || "bg-slate-100 text-slate-600"}`}
                 >
                   {item.status}
                 </span>
@@ -278,7 +342,7 @@ export default function Home() {
             <div className="mb-5 flex items-center justify-between">
               <h2 className="text-xl font-bold">Report an item</h2>
               <button
-                onClick={() => setShowForm(false)}
+                onClick={closeForm}
                 className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
               >
                 <X size={20} />
@@ -304,6 +368,32 @@ export default function Home() {
                   </button>
                 ))}
               </div>
+
+              {/* Photo upload */}
+              {preview ? (
+                <div className="relative overflow-hidden rounded-xl border border-slate-200">
+                  <img src={preview} alt="Preview" className="h-44 w-full object-cover" />
+                  <button
+                    type="button"
+                    onClick={removeImage}
+                    className="absolute right-2 top-2 rounded-full bg-slate-900/70 p-1.5 text-white transition hover:bg-slate-900"
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              ) : (
+                <label className="flex cursor-pointer flex-col items-center gap-1 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 py-6 text-sm text-slate-500 transition hover:border-indigo-400 hover:bg-indigo-50/50">
+                  <ImagePlus size={26} className="text-slate-400" />
+                  <span className="font-medium text-slate-600">Add a photo (optional)</span>
+                  <span className="text-xs">JPG, PNG or WEBP, up to 5 MB</span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={handleFile}
+                    className="hidden"
+                  />
+                </label>
+              )}
 
               <input
                 name="title"
@@ -362,9 +452,10 @@ export default function Home() {
 
               <button
                 type="submit"
-                className="mt-1 rounded-xl bg-indigo-600 py-3 font-semibold text-white transition hover:bg-indigo-700"
+                disabled={submitting}
+                className="mt-1 rounded-xl bg-indigo-600 py-3 font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-60"
               >
-                Submit report
+                {submitting ? "Submitting..." : "Submit report"}
               </button>
             </form>
           </div>
