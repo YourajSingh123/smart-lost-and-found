@@ -1,9 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { Search, MapPin, Clock, X, Package, Sparkles, ImagePlus } from "lucide-react";
+import {
+  Search,
+  MapPin,
+  Clock,
+  X,
+  Package,
+  Sparkles,
+  ImagePlus,
+  ShieldQuestion,
+} from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
 import { API_BASE, authFetch, imageSrc } from "../api";
-import { typeStyle, statusStyle, formatDate } from "../ui";
+import { typeStyle, statusStyle, formatDate, userIdFromToken } from "../ui";
+import ClaimModal from "../components/ClaimModal";
 
 const emptyForm = {
   type: "LOST",
@@ -13,14 +23,18 @@ const emptyForm = {
   brand: "",
   location: "",
   description: "",
+  verificationQuestion: "",
+  verificationAnswer: "",
 };
 
 const TABS = ["ALL", "LOST", "FOUND"];
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
-const inputClass =
-  "w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm outline-none transition focus:border-indigo-500 focus:ring-4 focus:ring-indigo-100";
+const baseInput =
+  "w-full rounded-xl border bg-white px-4 py-2.5 text-sm outline-none transition focus:ring-4";
+const okInput = "border-slate-200 focus:border-indigo-500 focus:ring-indigo-100";
+const badInput = "border-rose-400 focus:border-rose-500 focus:ring-rose-100";
 
 export default function Home() {
   const [items, setItems] = useState([]);
@@ -32,17 +46,15 @@ export default function Home() {
   const [showForm, setShowForm] = useState(false);
   const [loading, setLoading] = useState(true);
   const [formError, setFormError] = useState("");
+  const [triedSubmit, setTriedSubmit] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-
   const [claimItem, setClaimItem] = useState(null);
-  const [claimMsg, setClaimMsg] = useState("");
-  const [claimError, setClaimError] = useState("");
-  const [claimBusy, setClaimBusy] = useState(false);
   const [toast, setToast] = useState("");
 
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const myId = user ? userIdFromToken(user.token) : null;
 
   const loadItems = async () => {
     try {
@@ -71,6 +83,10 @@ export default function Home() {
 
   const handleChange = (e) => setForm({ ...form, [e.target.name]: e.target.value });
 
+  const isEmpty = (name) => !form[name].trim();
+  const fieldClass = (name) =>
+    `${baseInput} ${triedSubmit && isEmpty(name) ? badInput : okInput}`;
+
   const handleFile = (e) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -95,32 +111,55 @@ export default function Home() {
   const closeForm = () => {
     setShowForm(false);
     setFormError("");
+    setTriedSubmit(false);
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setFormError("");
     if (!user) return navigate("/login");
+    setTriedSubmit(true);
+
+    // Every field is required
+    if (!imageFile) {
+      setFormError("Please add a photo of the item.");
+      return;
+    }
+    const required = [
+      ["title", "Item name"],
+      ["category", "Category"],
+      ["color", "Color"],
+      ["brand", "Brand (write No brand if none)"],
+      ["location", "Location"],
+      ["description", "Description"],
+    ];
+    if (form.type === "FOUND") {
+      required.push(
+        ["verificationQuestion", "Hidden question"],
+        ["verificationAnswer", "Answer to the hidden question"]
+      );
+    }
+    const missing = required.find(([key]) => isEmpty(key));
+    if (missing) {
+      setFormError(`Please fill in: ${missing[1]}.`);
+      return;
+    }
+
     setSubmitting(true);
-
     try {
-      let imageUrl = null;
-
-      if (imageFile) {
-        const fd = new FormData();
-        fd.append("file", imageFile);
-        const up = await authFetch("/uploads", user, { method: "POST", body: fd });
-        if (up.status === 401) {
-          logout();
-          navigate("/login");
-          return;
-        }
-        if (!up.ok) {
-          setFormError("Could not upload the photo. Use a JPG, PNG or WEBP under 5 MB.");
-          return;
-        }
-        imageUrl = (await up.json()).url;
+      const fd = new FormData();
+      fd.append("file", imageFile);
+      const up = await authFetch("/uploads", user, { method: "POST", body: fd });
+      if (up.status === 401 || up.status === 403) {
+        logout();
+        navigate("/login");
+        return;
       }
+      if (!up.ok) {
+        setFormError("Could not upload the photo. Use a JPG, PNG or WEBP under 5 MB.");
+        return;
+      }
+      const imageUrl = (await up.json()).url;
 
       const res = await authFetch("/items", user, {
         method: "POST",
@@ -137,12 +176,16 @@ export default function Home() {
         return;
       }
       if (!res.ok) {
-        setFormError("Could not submit the report. Try again.");
+        const text = await res.text();
+        setFormError(
+          text && !text.startsWith("{") ? text : "Could not submit the report. Try again."
+        );
         return;
       }
 
       setForm(emptyForm);
       removeImage();
+      setTriedSubmit(false);
       setShowForm(false);
       loadItems();
       showToast("Report submitted.");
@@ -151,46 +194,6 @@ export default function Home() {
     } finally {
       setSubmitting(false);
     }
-  };
-
-  const submitClaim = async (e) => {
-    e.preventDefault();
-    if (!user) return navigate("/login");
-    setClaimBusy(true);
-    setClaimError("");
-    try {
-      const res = await authFetch("/claims", user, {
-        method: "POST",
-        body: JSON.stringify({ itemId: claimItem.id, message: claimMsg }),
-      });
-      if (res.status === 401 || res.status === 403) {
-        logout();
-        navigate("/login");
-        return;
-      }
-      if (!res.ok) {
-        const text = await res.text();
-        setClaimError(
-          text && !text.startsWith("{")
-            ? text
-            : "Please describe how you can prove this item is yours."
-        );
-        return;
-      }
-      setClaimItem(null);
-      setClaimMsg("");
-      showToast("Claim submitted! An admin will review it.");
-    } catch {
-      setClaimError("Cannot reach the server.");
-    } finally {
-      setClaimBusy(false);
-    }
-  };
-
-  const closeClaim = () => {
-    setClaimItem(null);
-    setClaimMsg("");
-    setClaimError("");
   };
 
   const visibleItems = useMemo(() => {
@@ -213,7 +216,7 @@ export default function Home() {
       <header className="bg-gradient-to-br from-indigo-600 via-indigo-500 to-violet-500 text-white">
         <div className="mx-auto max-w-6xl px-5 py-14 text-center sm:py-20">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-medium">
-            <Sparkles size={14} /> Smart matching for your campus
+            <Sparkles size={14} /> Smart matching for your community
           </span>
           <h1 className="mt-4 text-4xl font-extrabold tracking-tight sm:text-5xl">
             Lost something? Found something?
@@ -254,11 +257,10 @@ export default function Home() {
               <button
                 key={t}
                 onClick={() => setFilter(t)}
-                className={`rounded-lg px-4 py-1.5 text-sm font-medium transition ${
-                  filter === t
+                className={`rounded-lg px-4 py-1.5 text-sm font-medium transition ${filter === t
                     ? "bg-white text-indigo-600 shadow-sm"
                     : "text-slate-600 hover:text-slate-900"
-                }`}
+                  }`}
               >
                 {t === "ALL" ? "All" : t === "LOST" ? "Lost" : "Found"}
               </button>
@@ -321,14 +323,19 @@ export default function Home() {
                   </span>
                 </div>
 
-                {item.type === "FOUND" && item.status === "OPEN" && (
-                  <button
-                    onClick={() => (user ? setClaimItem(item) : navigate("/login"))}
-                    className="mt-4 w-full rounded-xl bg-indigo-50 py-2 text-sm font-semibold text-indigo-700 transition hover:bg-indigo-100"
-                  >
-                    This is mine · Claim
-                  </button>
-                )}
+                {item.type === "FOUND" && item.status === "OPEN" &&
+                  (myId != null && item.reporterId === myId ? (
+                    <p className="mt-4 rounded-xl bg-slate-100 py-2 text-center text-xs font-semibold text-slate-500">
+                      Your report · you cannot claim it
+                    </p>
+                  ) : (
+                    <button
+                      onClick={() => (user ? setClaimItem(item) : navigate("/login"))}
+                      className="mt-4 w-full rounded-xl bg-indigo-50 py-2 text-sm font-semibold text-indigo-700 transition hover:bg-indigo-100"
+                    >
+                      This is mine · Claim
+                    </button>
+                  ))}
               </div>
             </article>
           ))}
@@ -339,7 +346,7 @@ export default function Home() {
       {showForm && (
         <div className="fixed inset-0 z-40 grid place-items-center bg-slate-900/50 p-4 backdrop-blur-sm">
           <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
-            <div className="mb-5 flex items-center justify-between">
+            <div className="mb-2 flex items-center justify-between">
               <h2 className="text-xl font-bold">Report an item</h2>
               <button
                 onClick={closeForm}
@@ -348,28 +355,30 @@ export default function Home() {
                 <X size={20} />
               </button>
             </div>
+            <p className="mb-4 text-xs text-slate-500">
+              All fields marked <span className="font-bold text-rose-500">*</span> are required.
+            </p>
 
-            <form onSubmit={handleSubmit} className="grid gap-3">
+            <form onSubmit={handleSubmit} noValidate className="grid gap-3">
               <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-100 p-1">
                 {["LOST", "FOUND"].map((t) => (
                   <button
                     type="button"
                     key={t}
                     onClick={() => setForm({ ...form, type: t })}
-                    className={`rounded-lg py-2 text-sm font-semibold transition ${
-                      form.type === t
+                    className={`rounded-lg py-2 text-sm font-semibold transition ${form.type === t
                         ? t === "LOST"
                           ? "bg-rose-500 text-white shadow"
                           : "bg-emerald-500 text-white shadow"
                         : "text-slate-500"
-                    }`}
+                      }`}
                   >
                     I {t === "LOST" ? "lost" : "found"} something
                   </button>
                 ))}
               </div>
 
-              {/* Photo upload */}
+              {/* Photo upload (required) */}
               {preview ? (
                 <div className="relative overflow-hidden rounded-xl border border-slate-200">
                   <img src={preview} alt="Preview" className="h-44 w-full object-cover" />
@@ -382,9 +391,16 @@ export default function Home() {
                   </button>
                 </div>
               ) : (
-                <label className="flex cursor-pointer flex-col items-center gap-1 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 py-6 text-sm text-slate-500 transition hover:border-indigo-400 hover:bg-indigo-50/50">
-                  <ImagePlus size={26} className="text-slate-400" />
-                  <span className="font-medium text-slate-600">Add a photo (optional)</span>
+                <label
+                  className={`flex cursor-pointer flex-col items-center gap-1 rounded-xl border-2 border-dashed py-6 text-sm transition ${triedSubmit
+                      ? "border-rose-400 bg-rose-50/60 text-rose-600"
+                      : "border-slate-300 bg-slate-50 text-slate-500 hover:border-indigo-400 hover:bg-indigo-50/50"
+                    }`}
+                >
+                  <ImagePlus size={26} className={triedSubmit ? "text-rose-400" : "text-slate-400"} />
+                  <span className="font-medium">
+                    Add a photo <span className="font-bold text-rose-500">*</span>
+                  </span>
                   <span className="text-xs">JPG, PNG or WEBP, up to 5 MB</span>
                   <input
                     type="file"
@@ -401,48 +417,85 @@ export default function Home() {
                 value={form.title}
                 onChange={handleChange}
                 required
-                className={inputClass}
+                className={fieldClass("title")}
               />
               <div className="grid grid-cols-2 gap-3">
                 <input
                   name="category"
-                  placeholder="Category"
+                  placeholder="Category *"
                   value={form.category}
                   onChange={handleChange}
-                  className={inputClass}
+                  required
+                  className={fieldClass("category")}
                 />
                 <input
                   name="color"
-                  placeholder="Color"
+                  placeholder="Color *"
                   value={form.color}
                   onChange={handleChange}
-                  className={inputClass}
+                  required
+                  className={fieldClass("color")}
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <input
                   name="brand"
-                  placeholder="Brand"
+                  placeholder="Brand * (or No brand)"
                   value={form.brand}
                   onChange={handleChange}
-                  className={inputClass}
+                  required
+                  className={fieldClass("brand")}
                 />
                 <input
                   name="location"
-                  placeholder="Location"
+                  placeholder="Location *"
                   value={form.location}
                   onChange={handleChange}
-                  className={inputClass}
+                  required
+                  className={fieldClass("location")}
                 />
               </div>
               <textarea
                 name="description"
-                placeholder="Description (marks, stickers, details...)"
+                placeholder="Description * (marks, stickers, details). Do not write the secret detail here."
                 rows={3}
                 value={form.description}
                 onChange={handleChange}
-                className={inputClass}
+                required
+                className={fieldClass("description")}
               />
+
+              {/* Hidden verification question: required for FOUND items */}
+              {form.type === "FOUND" && (
+                <div className="grid gap-2 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-emerald-800">
+                    <ShieldQuestion size={17} /> Hidden verification question
+                  </div>
+                  <p className="text-xs text-emerald-700">
+                    Ask something only the real owner would know (a sticker, a contact in the
+                    phone, an item inside the bag). It is never shown publicly. The owner must
+                    answer it to claim this item.
+                  </p>
+                  <input
+                    name="verificationQuestion"
+                    placeholder="Question * e.g. What sticker is on the cap?"
+                    value={form.verificationQuestion}
+                    onChange={handleChange}
+                    required
+                    maxLength={300}
+                    className={fieldClass("verificationQuestion")}
+                  />
+                  <input
+                    name="verificationAnswer"
+                    placeholder="Correct answer * e.g. red star"
+                    value={form.verificationAnswer}
+                    onChange={handleChange}
+                    required
+                    maxLength={300}
+                    className={fieldClass("verificationAnswer")}
+                  />
+                </div>
+              )}
 
               {formError && (
                 <p className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-600">
@@ -464,46 +517,19 @@ export default function Home() {
 
       {/* Claim modal */}
       {claimItem && (
-        <div className="fixed inset-0 z-40 grid place-items-center bg-slate-900/50 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
-            <div className="mb-4 flex items-center justify-between">
-              <h2 className="text-xl font-bold">Claim this item</h2>
-              <button
-                onClick={closeClaim}
-                className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
-              >
-                <X size={20} />
-              </button>
-            </div>
-            <p className="mb-3 text-sm text-slate-600">
-              <span className="font-semibold">{claimItem.title}</span>. Describe something only
-              the real owner would know (marks, stickers, contents, lock screen...).
-            </p>
-            <form onSubmit={submitClaim} className="grid gap-3">
-              <textarea
-                rows={4}
-                value={claimMsg}
-                onChange={(e) => setClaimMsg(e.target.value)}
-                placeholder="Proof of ownership"
-                required
-                maxLength={1000}
-                className={inputClass}
-              />
-              {claimError && (
-                <p className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-600">
-                  {claimError}
-                </p>
-              )}
-              <button
-                type="submit"
-                disabled={claimBusy}
-                className="rounded-xl bg-indigo-600 py-3 font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-60"
-              >
-                {claimBusy ? "Submitting..." : "Submit claim"}
-              </button>
-            </form>
-          </div>
-        </div>
+        <ClaimModal
+          item={claimItem}
+          user={user}
+          onClose={() => setClaimItem(null)}
+          onAuthError={() => {
+            logout();
+            navigate("/login");
+          }}
+          onDone={() => {
+            setClaimItem(null);
+            showToast("Claim submitted! An admin will review it.");
+          }}
+        />
       )}
 
       {/* Toast */}

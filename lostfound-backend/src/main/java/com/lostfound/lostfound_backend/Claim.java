@@ -13,6 +13,11 @@ public class Claim {
     private Long itemId;
     private Long claimerId;
     private String message;
+    private String answer;
+    private String category;
+    private String color;
+    private String brand;
+    private Integer matchScore;
     private String status = "PENDING";
 
     @Column(insertable = false, updatable = false)

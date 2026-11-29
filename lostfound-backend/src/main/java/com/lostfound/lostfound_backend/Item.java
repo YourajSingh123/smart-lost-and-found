@@ -9,6 +9,8 @@ import lombok.Data;
 @Data
 public class Item {
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @Column(insertable = false, updatable = false)
+    private LocalDateTime createdAt;
     private Long id;
     private String type;
     private String title;

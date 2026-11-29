@@ -17,3 +17,12 @@ export function formatDate(value) {
   if (!value) return "";
   return new Date(value).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
 }
+
+export function userIdFromToken(token) {
+  try {
+    const payload = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    return JSON.parse(atob(payload)).uid ?? null;
+  } catch {
+    return null;
+  }
+}
